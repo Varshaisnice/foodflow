@@ -1,0 +1,222 @@
+# FoodFlow — start everything with:   docker compose up --build
+# Gateway (web app + API):  http://localhost:8080
+# RabbitMQ management UI:   http://localhost:15672
+# Each service's Swagger UI: http://localhost:8001/docs ... http://localhost:8007/docs
+
+name: foodflow
+
+x-service: &service
+  restart: unless-stopped
+  networks: [backend]
+  depends_on: &service-deps
+    rabbitmq:
+      condition: service_healthy
+
+x-service-env: &service-env
+  JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (copy .env.example to .env)}
+  JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-120}
+  INTERNAL_API_KEY: ${INTERNAL_API_KEY:?Set INTERNAL_API_KEY in .env}
+  RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+  EVENTS_ENABLED: "true"
+  CORS_ORIGINS: http://localhost:8080,http://localhost:8081,http://localhost:5173
+
+x-postgres: &postgres
+  image: postgres:16-alpine
+  restart: unless-stopped
+  networks: [backend]
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+
+services:
+  # ------------------------------------------------------------------ infrastructure
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER in .env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+    ports: ["15672:15672"]
+    volumes: [rabbitmq_data:/var/lib/rabbitmq]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # One PostgreSQL instance per service (Database-per-Service pattern)
+  user-db:
+    <<: *postgres
+    environment: {POSTGRES_DB: user_db, POSTGRES_USER: "${USER_DB_USER}", POSTGRES_PASSWORD: "${USER_DB_PASSWORD}"}
+    volumes: [user_db_data:/var/lib/postgresql/data]
+  restaurant-db:
+    <<: *postgres
+    environment: {POSTGRES_DB: restaurant_db, POSTGRES_USER: "${RESTAURANT_DB_USER}", POSTGRES_PASSWORD: "${RESTAURANT_DB_PASSWORD}"}
+    volumes: [restaurant_db_data:/var/lib/postgresql/data]
+  order-db:
+    <<: *postgres
+    environment: {POSTGRES_DB: order_db, POSTGRES_USER: "${ORDER_DB_USER}", POSTGRES_PASSWORD: "${ORDER_DB_PASSWORD}"}
+    volumes: [order_db_data:/var/lib/postgresql/data]
+  payment-db:
+    <<: *postgres
+    environment: {POSTGRES_DB: payment_db, POSTGRES_USER: "${PAYMENT_DB_USER}", POSTGRES_PASSWORD: "${PAYMENT_DB_PASSWORD}"}
+    volumes: [payment_db_data:/var/lib/postgresql/data]
+  inventory-db:
+    <<: *postgres
+    environment: {POSTGRES_DB: inventory_db, POSTGRES_USER: "${INVENTORY_DB_USER}", POSTGRES_PASSWORD: "${INVENTORY_DB_PASSWORD}"}
+    volumes: [inventory_db_data:/var/lib/postgresql/data]
+  delivery-db:
+    <<: *postgres
+    environment: {POSTGRES_DB: delivery_db, POSTGRES_USER: "${DELIVERY_DB_USER}", POSTGRES_PASSWORD: "${DELIVERY_DB_PASSWORD}"}
+    volumes: [delivery_db_data:/var/lib/postgresql/data]
+  notification-db:
+    <<: *postgres
+    environment: {POSTGRES_DB: notification_db, POSTGRES_USER: "${NOTIFICATION_DB_USER}", POSTGRES_PASSWORD: "${NOTIFICATION_DB_PASSWORD}"}
+    volumes: [notification_db_data:/var/lib/postgresql/data]
+
+  # ------------------------------------------------------------------ microservices
+  auth-service:
+    <<: *service
+    build: ./services/auth-service
+    ports: ["8001:8000"]
+    depends_on:
+      <<: *service-deps
+      user-db: {condition: service_healthy}
+    environment:
+      <<: *service-env
+      SERVICE_NAME: auth-service
+      DATABASE_URL: postgresql+psycopg2://${USER_DB_USER}:${USER_DB_PASSWORD}@user-db:5432/user_db
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+
+  restaurant-service:
+    <<: *service
+    build: ./services/restaurant-service
+    ports: ["8002:8000"]
+    depends_on:
+      <<: *service-deps
+      restaurant-db: {condition: service_healthy}
+    environment:
+      <<: *service-env
+      SERVICE_NAME: restaurant-service
+      DATABASE_URL: postgresql+psycopg2://${RESTAURANT_DB_USER}:${RESTAURANT_DB_PASSWORD}@restaurant-db:5432/restaurant_db
+
+  order-service:
+    <<: *service
+    build: ./services/order-service
+    ports: ["8003:8000"]
+    # Note: no hard dependency on inventory/payment — they may be down; the order
+    # service degrades gracefully (timeouts + circuit breaker).
+    depends_on:
+      <<: *service-deps
+      order-db: {condition: service_healthy}
+    environment:
+      <<: *service-env
+      SERVICE_NAME: order-service
+      DATABASE_URL: postgresql+psycopg2://${ORDER_DB_USER}:${ORDER_DB_PASSWORD}@order-db:5432/order_db
+      RESTAURANT_SERVICE_URL: http://restaurant-service:8000
+      INVENTORY_SERVICE_URL: http://inventory-service:8000
+      PAYMENT_SERVICE_URL: http://payment-service:8000
+      HTTP_TIMEOUT_SECONDS: ${HTTP_TIMEOUT_SECONDS:-5}
+      TAX_RATE: ${TAX_RATE:-0.05}
+
+  payment-service:
+    <<: *service
+    build: ./services/payment-service
+    ports: ["8004:8000"]
+    depends_on:
+      <<: *service-deps
+      payment-db: {condition: service_healthy}
+    environment:
+      <<: *service-env
+      SERVICE_NAME: payment-service
+      DATABASE_URL: postgresql+psycopg2://${PAYMENT_DB_USER}:${PAYMENT_DB_PASSWORD}@payment-db:5432/payment_db
+      PAYMENT_RANDOM_FAILURE_RATE: ${PAYMENT_RANDOM_FAILURE_RATE:-0}
+
+  inventory-service:
+    <<: *service
+    build: ./services/inventory-service
+    ports: ["8005:8000"]
+    depends_on:
+      <<: *service-deps
+      inventory-db: {condition: service_healthy}
+    environment:
+      <<: *service-env
+      SERVICE_NAME: inventory-service
+      DATABASE_URL: postgresql+psycopg2://${INVENTORY_DB_USER}:${INVENTORY_DB_PASSWORD}@inventory-db:5432/inventory_db
+
+  delivery-service:
+    <<: *service
+    build: ./services/delivery-service
+    ports: ["8006:8000"]
+    depends_on:
+      <<: *service-deps
+      delivery-db: {condition: service_healthy}
+    environment:
+      <<: *service-env
+      SERVICE_NAME: delivery-service
+      DATABASE_URL: postgresql+psycopg2://${DELIVERY_DB_USER}:${DELIVERY_DB_PASSWORD}@delivery-db:5432/delivery_db
+
+  notification-service:
+    <<: *service
+    build: ./services/notification-service
+    ports: ["8007:8000"]
+    depends_on:
+      <<: *service-deps
+      notification-db: {condition: service_healthy}
+    environment:
+      <<: *service-env
+      SERVICE_NAME: notification-service
+      DATABASE_URL: postgresql+psycopg2://${NOTIFICATION_DB_USER}:${NOTIFICATION_DB_PASSWORD}@notification-db:5432/notification_db
+
+  # ------------------------------------------------------------------ edge
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    networks: [backend]
+
+  api-gateway:
+    build: ./gateway
+    restart: unless-stopped
+    ports: ["${GATEWAY_PORT:-8080}:80"]
+    networks: [backend]
+    depends_on:
+      frontend: {condition: service_started}
+      auth-service: {condition: service_healthy}
+      restaurant-service: {condition: service_healthy}
+      order-service: {condition: service_healthy}
+      payment-service: {condition: service_healthy}
+      inventory-service: {condition: service_healthy}
+      delivery-service: {condition: service_healthy}
+      notification-service: {condition: service_healthy}
+
+  # One-shot job: loads demo users, restaurants and menus through the gateway (idempotent)
+  seeder:
+    build: ./scripts
+    networks: [backend]
+    restart: "no"
+    command: ["python", "seed.py"]
+    environment:
+      GATEWAY_URL: http://api-gateway
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:?Set DEMO_PASSWORD in .env}
+    depends_on:
+      api-gateway: {condition: service_healthy}
+
+networks:
+  backend:
+    driver: bridge
+
+volumes:
+  rabbitmq_data:
+  user_db_data:
+  restaurant_db_data:
+  order_db_data:
+  payment_db_data:
+  inventory_db_data:
+  delivery_db_data:
+  notification_db_data:

@@ -160,3 +160,17 @@ Everything is set through environment variables (`.env`). There are no credentia
 * Delivery assignment is "first available partner", as the brief asks. There's no GPS tracking.
 * Payments, refunds and e-mail are simulated. No real gateway or SMTP server is contacted.
 * Unpaid reservations stay held until the customer pays or cancels. A reservation-expiry job would be a natural extension.
+
+---
+
+## Single-container deployment (public demo link)
+
+[deploy/single-container/](deploy/single-container/) packs the whole platform into one image: the 7 services, PostgreSQL (still one database per service), RabbitMQ and the Nginx gateway, run by supervisord. It is meant for a single VM or for a quick public demo from your own machine.
+
+```bash
+docker build -f deploy/single-container/Dockerfile -t foodflow-single .
+docker run -d --name foodflow -p 7860:7860 foodflow-single      # http://localhost:7860
+cloudflared tunnel --url http://localhost:7860                   # prints a public https://….trycloudflare.com link
+```
+
+JWT and internal API secrets are generated at each start unless you pass them with `-e`. Demo data is seeded automatically.

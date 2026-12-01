@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useState } from 'react'
 import { authApi } from '../api/api'
+import { clearAuth, getAuth, setAuth } from '../api/authStore'
 
 const AuthContext = createContext(null)
 
@@ -19,7 +20,7 @@ export const ROLE_LABEL = {
 
 function readUser() {
   try {
-    return JSON.parse(localStorage.getItem('ff_user'))
+    return JSON.parse(getAuth('ff_user'))
   } catch {
     return null
   }
@@ -27,26 +28,25 @@ function readUser() {
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(readUser)
-  const [token, setToken] = useState(() => localStorage.getItem('ff_token'))
+  const [token, setToken] = useState(() => getAuth('ff_token'))
 
   const login = useCallback(async (email, password) => {
     const res = await authApi.login(email, password)
-    localStorage.setItem('ff_token', res.access_token)
-    localStorage.setItem('ff_user', JSON.stringify(res.user))
+    setAuth('ff_token', res.access_token)
+    setAuth('ff_user', JSON.stringify(res.user))
     setToken(res.access_token)
     setUser(res.user)
     return res.user
   }, [])
 
   const logout = useCallback(() => {
-    localStorage.removeItem('ff_token')
-    localStorage.removeItem('ff_user')
+    clearAuth()
     setToken(null)
     setUser(null)
   }, [])
 
   const updateUser = useCallback((u) => {
-    localStorage.setItem('ff_user', JSON.stringify(u))
+    setAuth('ff_user', JSON.stringify(u))
     setUser(u)
   }, [])
 

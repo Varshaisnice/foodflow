@@ -1,10 +1,11 @@
 import axios from 'axios'
+import { clearAuth, getAuth } from './authStore'
 
 // Every request goes to the Nginx API Gateway (same origin, /api/...).
 const client = axios.create({ baseURL: '/api', timeout: 30000 })
 
 client.interceptors.request.use((config) => {
-  const token = localStorage.getItem('ff_token')
+  const token = getAuth('ff_token')
   if (token) config.headers.Authorization = `Bearer ${token}`
   return config
 })
@@ -12,9 +13,8 @@ client.interceptors.request.use((config) => {
 client.interceptors.response.use(
   (res) => res,
   (error) => {
-    if (error.response?.status === 401 && localStorage.getItem('ff_token')) {
-      localStorage.removeItem('ff_token')
-      localStorage.removeItem('ff_user')
+    if (error.response?.status === 401 && getAuth('ff_token')) {
+      clearAuth()
       if (!window.location.pathname.includes('login')) window.location.href = '/login?expired=1'
     }
     return Promise.reject(error)
